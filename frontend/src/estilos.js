@@ -56,3 +56,5 @@ import "./components/PerfilJogadorCard.css";
 import "./components/EscolherAparencia.css";
 import "./components/IntroCutscene/IntroCutscene.css";
 import "./components/BossDefeatCutscene/BossDefeatCutscene.css";
+import "./pages/Privacidade/Privacidade.css";
+import "./components/BarraPesquisa/BarraPesquisa.css";

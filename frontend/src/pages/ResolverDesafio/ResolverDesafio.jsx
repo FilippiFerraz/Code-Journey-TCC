@@ -1,13 +1,15 @@
 import { useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
-import api from "../../services/api";
+import api, { TEMPO_MAXIMO_CORRECAO_MS, mensagemFalhaCorrecao } from "../../services/api";
 import { usePersonagemAvatar, useAparenciaPropria } from "../../hooks/usePersonagemAvatar";
 import { APARENCIA_PADRAO } from "../../data/spritesPersonagem";
 import AvatarPersonagem from "../../components/AvatarPersonagem";
 import { useCronometro } from "../../hooks/useCronometro";
 import { useCongelarTempo } from "../../hooks/useCongelarTempo";
 import { textoMoedasElixir } from "../../utils/loja";
+import { regrasDaDificuldade } from "../../data/dificuldades";
+import { imagensDaCena, precarregarImagens } from "../../utils/precarregarImagens";
 import { formatarTempo } from "../../utils/tempo";
 import { tocarSom } from "../../utils/sons";
 import BotaoPixel from "../../components/BotaoPixel";
@@ -31,7 +33,6 @@ import fundoDesafio3P1 from "../../assets/images/Fundo_desafio_3_P1.webp";
 import fundoDesafio4P1 from "../../assets/images/Fundo_desafio_4_P1.webp";
 import "./ResolverDesafio.css";
 
-const VIDA_MAXIMA = 3;
 
 // Quanto tempo o GIF de ataque fica visível antes de voltar pro herói
 // parado. Ajuste esse valor pra bater com a duração real do
@@ -226,11 +227,22 @@ function embaralhar(lista) {
 // Mesmo limite do backend (TAMANHO_MAXIMO_RESPOSTA em ia.service.js).
 const TAMANHO_MAXIMO_RESPOSTA = 2000;
 
+// Chamado pela introdução do desafio (DesafioIntro.jsx): baixa o fundo e o
+// inimigo da batalha enquanto o jogador lê as falas, pra cena já abrir pronta.
+// oxlint-disable-next-line react/only-export-components -- o DESAFIOS mora aqui
+export function precarregarCena(mundoId, desafioId) {
+  const desafio = DESAFIOS[mundoId]?.[desafioId] || DESAFIOS[1][1];
+  precarregarImagens(imagensDaCena(desafio));
+}
+
 // Falas do golpe, em ordem de vida restante (2 -> 1 coração).
 // A intenção é dar o tom de "tomou dano" sem desanimar o jogador.
 // Recebem o nome do inimigo do desafio atual pra bater com a imagem exibida.
 function ResolverDesafio() {
   const { mundoId, dificuldade, desafioId } = useParams();
+  // Corações do herói e se a dica aparece: dependem da trilha (o modo
+  // Guerreiro tem menos corações e nenhuma dica — ver data/dificuldades.js).
+  const { vidaMaxima: VIDA_MAXIMA, dicas: mostraDicas } = regrasDaDificuldade(dificuldade);
   const navigate = useNavigate();
   const itensEquipados = usePersonagemAvatar();
   // O GIF de ataque é do guerreiro original: as outras aparências fazem a
@@ -317,7 +329,9 @@ function ResolverDesafio() {
   // (acerto, vitória, derrota, correção da IA) — esse tempo pausado não deve
   // contar contra a pontuação. Usado pro bônus de velocidade no backend (ver
   // registrarVitoria) e mostrado ao vivo na cena (ver HUD abaixo).
-  const cronometroAtivo = resultado === null || resultado === "erro";
+  // (o comentário acima sempre disse que a correção da IA pausava, mas o
+  // `corrigindo` ficava de fora: o jogador pagava em pontos a demora da IA)
+  const cronometroAtivo = (resultado === null || resultado === "erro") && !corrigindo;
   const congelamento = useCongelarTempo(cronometroAtivo);
   const [segundosDecorridos, reiniciarCronometro] = useCronometro(
     cronometroAtivo && !congelamento.congelado
@@ -449,13 +463,13 @@ function ResolverDesafio() {
         numero: Number(desafioId),
         tempoSegundos: segundosDecorridos,
         respostaTexto,
-      });
+      }, { timeout: TEMPO_MAXIMO_CORRECAO_MS });
       dados = resposta.data;
     } catch (erro) {
       setCorrigindo(false);
       setFalhaCorrecaoIA(true);
       setFeedbackDissertativa(
-        erro.response?.data?.erro || "Não foi possível falar com o mago agora. Verifique sua conexão e tente de novo."
+        mensagemFalhaCorrecao(erro, "Não foi possível falar com o mago agora. Verifique sua conexão e tente de novo.")
       );
       setResultado("erro");
       return;
@@ -649,7 +663,7 @@ function ResolverDesafio() {
 
   const golpesInimigo = falasGolpe(desafio.inimigo.nome, desafio.grupo);
   const falaGolpe = golpesInimigo[VIDA_MAXIMA - 1 - vida] || golpesInimigo.at(-1);
-  const mostrarDica = vida <= 1;
+  const mostrarDica = mostraDicas && vida <= 1;
 
   function renderPainel() {
     if (perdeu) {

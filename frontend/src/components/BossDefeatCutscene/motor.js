@@ -9,7 +9,11 @@ import { DURACAO_MS, desenharQuadro } from "./timeline";
 import { falaEm } from "./marcos";
 
 export function criarMotor(canvas, recursos, { aoTerminar, aoMudarFala, reduzirMovimento = false } = {}) {
-  const ctx = canvas.getContext("2d");
+  // Canvas pequeno (resolução da arte) desenhado com milhares de fillRect de
+  // 1 px por quadro (dissolução, partículas): na CPU isso é barato; na GPU
+  // cada operação vira um comando gravado e o quadro engasgava. O CSS amplia.
+  // (mesmo motivo de novoCanvas em BatalhaDragao/cenaDragao.js)
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.imageSmoothingEnabled = false;
 
   let decorrido = 0;

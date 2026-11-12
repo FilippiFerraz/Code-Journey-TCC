@@ -14,6 +14,21 @@ function erroDeValidacao(mensagem) {
   return erro;
 }
 
+function erroProibido(mensagem) {
+  const erro = new Error(mensagem);
+  erro.status = 403;
+  return erro;
+}
+
+// Conta dona do sistema (Usuario.dono): nenhum OUTRO administrador pode tirar
+// o papel dela, desativá-la nem mexer no progresso dela. Chamado no começo de
+// toda ação do painel que altera uma conta.
+function protegerDono(admin, usuario) {
+  if (usuario.dono && usuario.id !== admin.id) {
+    throw erroProibido("Esta é a conta dona do sistema — nenhum outro administrador pode alterá-la.");
+  }
+}
+
 function erroNaoEncontrado(mensagem) {
   const erro = new Error(mensagem);
   erro.status = 404;
@@ -59,6 +74,7 @@ async function listarUsuarios({ busca, pagina, limite }) {
         nome: true,
         email: true,
         role: true,
+        dono: true,
         xpTotal: true,
         criadoEm: true,
         deletedAt: true,
@@ -76,6 +92,7 @@ async function listarUsuarios({ busca, pagina, limite }) {
       nome: usuario.nome,
       email: usuario.email,
       role: usuario.role,
+      dono: usuario.dono,
       xpTotal: usuario.xpTotal,
       criadoEm: usuario.criadoEm,
       ativo: !usuario.deletedAt,
@@ -100,6 +117,7 @@ async function alterarRole(admin, usuarioId, role) {
   }
 
   const usuario = await buscarUsuarioOuFalhar(usuarioId);
+  protegerDono(admin, usuario);
 
   const atualizado = await prisma.semFiltro.usuario.update({
     where: { id: usuarioId },
@@ -130,7 +148,14 @@ async function alterarAtivo(admin, usuarioId, ativo) {
   }
 
   const usuario = await buscarUsuarioOuFalhar(usuarioId);
+  protegerDono(admin, usuario);
   const ativoAntes = !usuario.deletedAt;
+
+  // Conta excluída pelo próprio jogador já foi anonimizada (LGPD — ver
+  // privacidade.service.js::anonimizarConta): não há o que reativar.
+  if (ativo && usuario.email.endsWith("@conta-excluida.invalid")) {
+    throw erroDeValidacao("Esta conta foi excluída pelo próprio jogador e anonimizada — não pode ser reativada.");
+  }
 
   const atualizado = await prisma.semFiltro.usuario.update({
     where: { id: usuarioId },
@@ -168,6 +193,7 @@ async function alterarAtivo(admin, usuarioId, ativo) {
 // na extensão que força "deletedAt: null" no where (ver config/prisma.js).
 async function resetarProgresso(admin, usuarioId) {
   const usuario = await buscarUsuarioOuFalhar(usuarioId);
+  protegerDono(admin, usuario);
 
   const resultado = await prisma.semFiltro.$transaction(async (tx) => {
     const personagem = await tx.personagem.findUnique({ where: { usuarioId } });
@@ -224,6 +250,7 @@ async function resetarProgresso(admin, usuarioId) {
 // apresentação; fica registrado no log de auditoria.
 async function liberarTudoParaUsuario(admin, usuarioId) {
   const usuario = await buscarUsuarioOuFalhar(usuarioId);
+  protegerDono(admin, usuario);
   if (usuario.deletedAt) throw erroDeValidacao("Reative a conta antes de liberar o jogo pra ela.");
 
   const resultado = await liberarTudo(usuarioId);
@@ -252,7 +279,10 @@ async function liberarTudoParaUsuario(admin, usuarioId) {
 // que a tabela de administração mostra — sem paginação, pra sair tudo que
 // bate com a busca de uma vez. Devolve o arquivo já como Buffer, pronto
 // pro controller mandar como download.
-async function exportarUsuariosXlsx({ busca }) {
+// "admin": quem exportou — a planilha tem nome e e-mail de todos os
+// jogadores, então cada exportação fica registrada no log de auditoria
+// (LGPD, art. 37: registro das operações de tratamento).
+async function exportarUsuariosXlsx({ busca }, admin) {
   const usuarios = await prisma.semFiltro.usuario.findMany({
     where: construirFiltroBusca(busca),
     select: {
@@ -302,6 +332,19 @@ async function exportarUsuariosXlsx({ busca }) {
       criadoEm: usuario.criadoEm ? usuario.criadoEm.toLocaleDateString("pt-BR") : "—",
     });
   });
+
+  if (admin) {
+    await registrarLog({
+      usuarioId: admin.id,
+      nomeUsuario: admin.nome,
+      role: admin.role,
+      acao: "usuario.exportar",
+      entidade: "Usuario",
+      entidadeId: null,
+      descricao: `Exportou a planilha de usuários (${usuarios.length} registro(s)${busca ? `, busca "${busca}"` : ""}).`,
+      alteracoes: null,
+    });
+  }
 
   return workbook.xlsx.writeBuffer();
 }

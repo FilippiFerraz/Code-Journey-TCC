@@ -4,6 +4,7 @@ const { corrigirRespostaDissertativa } = require("./ia.service");
 const { temVariasEtapas } = require("./etapas.service");
 const { listarDesafiosResumo } = require("./desafiosCache");
 const { consumirElixir, moedasPorVitoria } = require("./loja.service");
+const { regrasDaDificuldade } = require("../config/dificuldades");
 
 function erroDeValidacao(mensagem) {
   const erro = new Error(mensagem);
@@ -38,6 +39,19 @@ function calcularBonusVelocidade(tempoSegundos) {
     (TEMPO_BONUS_MINIMO_SEGUNDOS - tempoSegundos) /
     (TEMPO_BONUS_MINIMO_SEGUNDOS - TEMPO_BONUS_MAXIMO_SEGUNDOS);
   return Math.round(BONUS_VELOCIDADE_MAXIMO * fracaoRestante);
+}
+
+// Modo Guerreiro (difícil): mesmos desafios, sem dicas e com menos corações
+// — em troca, o XP (que é a pontuação do ranking) e as moedas da vitória
+// são multiplicados (ver config/dificuldades.js). O multiplicador vale
+// sobre o XP já com os bônus de velocidade e de primeira tentativa.
+function bonusDaDificuldade(dificuldade, xpSemBonus) {
+  const { multiplicadorXp } = regrasDaDificuldade(dificuldade);
+  return Math.round(xpSemBonus * (multiplicadorXp - 1));
+}
+
+function moedasDaVitoria(dificuldade, semErros) {
+  return moedasPorVitoria(semErros) * regrasDaDificuldade(dificuldade).multiplicadorMoedas;
 }
 
 // Desafio.alternativas é Json livre e hoje guarda um de cinco formatos (ver
@@ -136,10 +150,6 @@ function avaliarResposta(alternativas, { opcaoId, ordem, classificacoes, ingredi
   return avaliarOrdenacaoDeBlocos(alternativas, ordem);
 }
 
-// Trilha usada pra checar o progresso entre mundos — mesma regra de
-// mundoLiberado em frontend/src/data/progresso.js.
-const DIFICULDADE_PADRAO = "iniciante";
-
 function erroDeDesafioTrancado(mensagem) {
   const erro = new Error(mensagem);
   erro.status = 403;
@@ -150,8 +160,9 @@ function erroDeDesafioTrancado(mensagem) {
 // aqui porque a tela de um desafio pode ser aberta digitando a URL direto
 // (ex: /codigo/1/iniciante/5) — sem isso dava pra pular desafios e ganhar o
 // XP e o item deles. Desafio N só aceita resposta com o N-1 concluído; um
-// mundo > 1 só com todos os desafios da trilha padrão do mundo anterior
-// concluídos.
+// mundo > 1 só com todos os desafios do mundo anterior concluídos em ALGUMA
+// trilha (iniciante ou guerreiro) — mesma regra de mundoLiberado em
+// frontend/src/data/progresso.js.
 async function verificarDesafioLiberado(usuarioId, desafio) {
   // A lista de desafios vem da memória (desafiosCache.js) e as duas consultas
   // de progresso saem juntas — antes eram 4 consultas, uma depois da outra.
@@ -166,12 +177,8 @@ async function verificarDesafioLiberado(usuarioId, desafio) {
             d.numero === desafio.numero - 1
         )
       : null;
-  const idsMundoAnterior =
-    desafio.mundoId > 1
-      ? resumo
-          .filter((d) => d.mundoId === desafio.mundoId - 1 && d.dificuldade === DIFICULDADE_PADRAO)
-          .map((d) => d.id)
-      : null;
+  const desafiosMundoAnterior =
+    desafio.mundoId > 1 ? resumo.filter((d) => d.mundoId === desafio.mundoId - 1) : null;
 
   const [progressoAnterior, concluidosMundoAnterior] = await Promise.all([
     anterior
@@ -180,23 +187,111 @@ async function verificarDesafioLiberado(usuarioId, desafio) {
           select: { concluido: true },
         })
       : null,
-    idsMundoAnterior && idsMundoAnterior.length > 0
-      ? prisma.progresso.count({
-          where: { usuarioId, concluido: true, desafioId: { in: idsMundoAnterior } },
+    desafiosMundoAnterior && desafiosMundoAnterior.length > 0
+      ? prisma.progresso.findMany({
+          where: {
+            usuarioId,
+            concluido: true,
+            desafioId: { in: desafiosMundoAnterior.map((d) => d.id) },
+          },
+          select: { desafioId: true },
         })
-      : 0,
+      : [],
   ]);
 
   if (desafio.numero > 1 && !progressoAnterior?.concluido) {
     throw erroDeDesafioTrancado("Conclua o desafio anterior antes de responder este.");
   }
 
-  if (
-    idsMundoAnterior &&
-    (idsMundoAnterior.length === 0 || concluidosMundoAnterior < idsMundoAnterior.length)
-  ) {
-    throw erroDeDesafioTrancado("Conclua o mundo anterior antes de responder este desafio.");
+  if (desafiosMundoAnterior) {
+    const concluidos = new Set(concluidosMundoAnterior.map((p) => p.desafioId));
+    const idsPorTrilha = new Map();
+    for (const d of desafiosMundoAnterior) {
+      if (!idsPorTrilha.has(d.dificuldade)) idsPorTrilha.set(d.dificuldade, []);
+      idsPorTrilha.get(d.dificuldade).push(d.id);
+    }
+    const algumaTrilhaConcluida = [...idsPorTrilha.values()].some((ids) =>
+      ids.every((id) => concluidos.has(id))
+    );
+    if (!algumaTrilhaConcluida) {
+      throw erroDeDesafioTrancado("Conclua o mundo anterior antes de responder este desafio.");
+    }
   }
+}
+
+// ---- Gravação atômica da resposta ----
+//
+// Antes, a resposta lia o progresso, decidia "é a primeira vitória?" e só
+// depois gravava. Enviando a MESMA resposta certa várias vezes em paralelo,
+// todas liam "ainda não concluído" e TODAS davam XP e moedas — dava pra
+// inflar o ranking e o ouro à vontade. Agora a primeira conclusão é
+// "reivindicada" direto no banco: um UPDATE condicional (só se concluido
+// ainda for false) ou um INSERT protegido pela chave única (usuário, desafio).
+// Só a requisição que vence essa disputa recebe XP, moedas e gasta o Elixir.
+
+// true = esta requisição concluiu o desafio; false = outra concluiu antes.
+async function reivindicarConclusao({ usuarioId, desafioId, existe, dados, condicao = {} }) {
+  if (!existe) {
+    try {
+      await prisma.progresso.create({
+        data: { usuarioId, desafioId, ...dados, concluido: true, tentativas: 1 },
+      });
+      return true;
+    } catch (erro) {
+      // outra requisição criou o registro no meio do caminho: disputa pelo UPDATE
+      if (erro.code !== "P2002") throw erro;
+    }
+  }
+  const { count } = await prisma.progresso.updateMany({
+    where: { usuarioId, desafioId, concluido: false, ...condicao },
+    data: { ...dados, concluido: true, tentativas: { increment: 1 } },
+  });
+  return count > 0;
+}
+
+// Resposta que NÃO conclui o desafio agora (errou, etapa do meio, refazendo
+// ou perdeu a disputa acima): só soma a tentativa (com incremento no banco,
+// não "valor lido + 1") e aplica `dados` (ex: etapasConcluidas).
+async function registrarTentativa({ usuarioId, desafioId, dados = {} }) {
+  const chave = { usuarioId_desafioId: { usuarioId, desafioId } };
+  const gravar = () =>
+    prisma.progresso.upsert({
+      where: chave,
+      update: { ...dados, tentativas: { increment: 1 } },
+      create: { usuarioId, desafioId, ...dados, tentativas: 1 },
+    });
+  try {
+    return await gravar();
+  } catch (erro) {
+    if (erro.code !== "P2002") throw erro;
+    return gravar(); // criado por outra requisição ao mesmo tempo: agora é update
+  }
+}
+
+// Grava a resposta. `concluindo` = esta resposta conclui o desafio pela
+// primeira vez (pelo que foi lido antes); a reivindicação atômica confirma.
+// Quem vence credita XP (dobrado se havia Elixir do Sábio ativo) e moedas
+// numa transação. Devolve { progresso, concluiu, elixirUsado }.
+async function gravarResposta({ usuarioId, desafioId, existe, concluindo, dadosConclusao, dadosTentativa, moedas, condicao }) {
+  const chave = { usuarioId_desafioId: { usuarioId, desafioId } };
+
+  if (concluindo && (await reivindicarConclusao({ usuarioId, desafioId, existe, dados: dadosConclusao, condicao }))) {
+    const elixirUsado = await prisma.$transaction(async (tx) => {
+      const usado = await consumirElixir(usuarioId, tx);
+      const xp = usado ? dadosConclusao.xpGanho * 2 : dadosConclusao.xpGanho;
+      if (usado) await tx.progresso.update({ where: chave, data: { xpGanho: xp } });
+      await tx.usuario.update({
+        where: { id: usuarioId },
+        data: { xpTotal: { increment: xp }, moedas: { increment: moedas } },
+      });
+      return usado;
+    });
+    const progresso = await prisma.progresso.findUnique({ where: chave });
+    return { progresso, concluiu: true, elixirUsado };
+  }
+
+  const progresso = await registrarTentativa({ usuarioId, desafioId, dados: dadosTentativa });
+  return { progresso, concluiu: false, elixirUsado: false };
 }
 
 // Confere a resposta contra o gabarito de Desafio.alternativas (nunca confia
@@ -324,13 +419,15 @@ async function responderDesafio({
   let xpBase = 0;
   let bonusVelocidade = 0;
   let bonusPrimeiraTentativa = 0;
+  let bonusDificuldade = 0;
 
   if (primeiraVezConcluindo) {
     xpBase = desafio.xpConcedido;
     bonusVelocidade = calcularBonusVelocidade(Number(tempoSegundos));
     bonusPrimeiraTentativa = acertouDePrimeira ? BONUS_PRIMEIRA_TENTATIVA : 0;
+    bonusDificuldade = bonusDaDificuldade(desafio.dificuldade, xpBase + bonusVelocidade + bonusPrimeiraTentativa);
 
-    dados.xpGanho = xpBase + bonusVelocidade + bonusPrimeiraTentativa;
+    dados.xpGanho = xpBase + bonusVelocidade + bonusPrimeiraTentativa + bonusDificuldade;
     dados.dataConclusao = new Date();
     dados.tempoSegundos = Number.isFinite(Number(tempoSegundos))
       ? Math.max(0, Math.round(Number(tempoSegundos)))
@@ -339,29 +436,29 @@ async function responderDesafio({
 
   // Primeira vitória: moedas pra Lojinha do Mago e, se houver um Elixir do
   // Sábio ativo, ele é gasto e o XP dobra (ver loja.service.js).
-  let moedasGanhas = 0;
-  let elixirUsado = false;
-  if (primeiraVezConcluindo) {
-    moedasGanhas = moedasPorVitoria(acertouDePrimeira);
-    elixirUsado = await consumirElixir(usuarioId);
-    if (elixirUsado) dados.xpGanho *= 2;
+  // Gravação atômica (ver gravarResposta): só a requisição que de fato
+  // conclui o desafio ganha XP, moedas e gasta o Elixir do Sábio.
+  const { tentativas: _tentativasLidas, concluido: _concluidoLido, ...dadosConclusao } = dados;
+  const moedasPrevistas = primeiraVezConcluindo ? moedasDaVitoria(desafio.dificuldade, acertouDePrimeira) : 0;
+  const gravado = await gravarResposta({
+    usuarioId,
+    desafioId: idDesafio,
+    existe: Boolean(progressoAnterior),
+    concluindo: primeiraVezConcluindo,
+    dadosConclusao,
+    moedas: moedasPrevistas,
+  });
+  const { progresso, concluiu: concluiuAgora, elixirUsado } = gravado;
+  // perdeu a disputa pra outra requisição igual: esta não concede nada
+  const perdeuDisputa = primeiraVezConcluindo && !concluiuAgora;
+  if (!concluiuAgora) {
+    xpBase = 0;
+    bonusVelocidade = 0;
+    bonusPrimeiraTentativa = 0;
+    bonusDificuldade = 0;
   }
-
-  const progresso = progressoAnterior
-    ? await prisma.progresso.update({
-        where: { usuarioId_desafioId: { usuarioId, desafioId: idDesafio } },
-        data: dados,
-      })
-    : await prisma.progresso.create({
-        data: { usuarioId, desafioId: idDesafio, ...dados },
-      });
-
-  if (primeiraVezConcluindo) {
-    await prisma.usuario.update({
-      where: { id: usuarioId },
-      data: { xpTotal: { increment: dados.xpGanho }, moedas: { increment: moedasGanhas } },
-    });
-  }
+  const moedasGanhas = concluiuAgora ? moedasPrevistas : 0;
+  const xpConcedidoAgora = concluiuAgora ? progresso.xpGanho : 0;
 
   // Recompensa em item: entra no inventário se o jogador ainda não tem esse
   // item — não depende de ser a primeira conclusão. Antes só a primeira
@@ -388,18 +485,22 @@ async function responderDesafio({
     concluido: progresso.concluido,
     tentativas: progresso.tentativas,
     xpGanho: progresso.xpGanho,
-    xpConcedidoAgora: dados.xpGanho ?? 0,
+    xpConcedidoAgora,
     // Detalhamento de como xpConcedidoAgora foi calculado — só faz sentido
     // quando essa resposta concedeu XP de fato (fora disso vem tudo zerado).
     xpBase,
     bonusVelocidade,
     bonusPrimeiraTentativa,
-    acertouDePrimeira: primeiraVezConcluindo ? acertouDePrimeira : false,
+    // Modo Guerreiro: XP extra pela dificuldade (0 na trilha iniciante) e o
+    // multiplicador aplicado — a tela de vitória mostra o "x2".
+    bonusDificuldade,
+    multiplicadorXp: regrasDaDificuldade(desafio.dificuldade).multiplicadorXp,
+    acertouDePrimeira: concluiuAgora ? acertouDePrimeira : false,
     tempoSegundos: progresso.tempoSegundos,
     itemGanho,
     // Desafio REFEITO: já tinha sido concluído antes desta resposta (a tela
     // de recompensa mostra um elogio por ter vencido de novo).
-    jaConcluidoAntes: correta && jaEstavaConcluido,
+    jaConcluidoAntes: correta && (jaEstavaConcluido || perdeuDisputa),
     // O item do desafio já estava no inventário — nada foi acrescentado.
     recompensaJaRecebida,
     // Só nos desafios dissertativos: explicação da IA sobre a correção.
@@ -489,39 +590,47 @@ async function responderEtapa({ usuarioId, desafio, etapa, resposta, tempoSegund
   let xpBase = 0;
   let bonusVelocidade = 0;
   let bonusPrimeiraTentativa = 0;
+  let bonusDificuldade = 0;
   if (concluiAgora) {
     xpBase = desafio.xpConcedido;
     // tempoSegundos é o tempo TOTAL do desafio; a régua de bônus é por etapa.
     bonusVelocidade = calcularBonusVelocidade(Number(tempoSegundos) / totalEtapas);
     bonusPrimeiraTentativa = semErros ? BONUS_PRIMEIRA_TENTATIVA : 0;
+    bonusDificuldade = bonusDaDificuldade(desafio.dificuldade, xpBase + bonusVelocidade + bonusPrimeiraTentativa);
 
     dados.concluido = true;
-    dados.xpGanho = xpBase + bonusVelocidade + bonusPrimeiraTentativa;
+    dados.xpGanho = xpBase + bonusVelocidade + bonusPrimeiraTentativa + bonusDificuldade;
     dados.dataConclusao = new Date();
     dados.tempoSegundos = Number.isFinite(Number(tempoSegundos))
       ? Math.max(0, Math.round(Number(tempoSegundos)))
       : null;
   }
 
-  // Mesmas moedas e Elixir do Sábio dos desafios de etapa única.
-  let moedasGanhas = 0;
-  let elixirUsado = false;
-  if (concluiAgora) {
-    moedasGanhas = moedasPorVitoria(semErros);
-    elixirUsado = await consumirElixir(usuarioId);
-    if (elixirUsado) dados.xpGanho *= 2;
+  // Mesmas moedas e Elixir do Sábio dos desafios de etapa única, com a
+  // mesma gravação atômica (ver gravarResposta). A conclusão só vale se, no
+  // banco, todas as etapas anteriores já estiverem vencidas.
+  const { tentativas: _tentativasLidas, concluido: _concluidoLido, ...dadosConclusao } = dados;
+  const moedasPrevistas = concluiAgora ? moedasDaVitoria(desafio.dificuldade, semErros) : 0;
+  const gravado = await gravarResposta({
+    usuarioId,
+    desafioId: desafio.id,
+    existe: Boolean(progressoAnterior),
+    concluindo: concluiAgora,
+    dadosConclusao,
+    dadosTentativa: correta && !jaConcluido && !ultimaEtapa ? { etapasConcluidas: numeroEtapa } : {},
+    moedas: moedasPrevistas,
+    condicao: { etapasConcluidas: totalEtapas - 1 },
+  });
+  const { progresso, concluiu: concluiuAgora, elixirUsado } = gravado;
+  const perdeuDisputa = concluiAgora && !concluiuAgora;
+  if (!concluiuAgora) {
+    xpBase = 0;
+    bonusVelocidade = 0;
+    bonusPrimeiraTentativa = 0;
+    bonusDificuldade = 0;
   }
-
-  const progresso = progressoAnterior
-    ? await prisma.progresso.update({ where: chave, data: dados })
-    : await prisma.progresso.create({ data: { usuarioId, desafioId: desafio.id, ...dados } });
-
-  if (concluiAgora) {
-    await prisma.usuario.update({
-      where: { id: usuarioId },
-      data: { xpTotal: { increment: dados.xpGanho }, moedas: { increment: moedasGanhas } },
-    });
-  }
+  const moedasGanhas = concluiuAgora ? moedasPrevistas : 0;
+  const xpConcedidoAgora = concluiuAgora ? progresso.xpGanho : 0;
 
   // Recompensa só ao vencer a última etapa (primeira vez ou refazendo).
   let itemGanho = null;
@@ -542,14 +651,16 @@ async function responderEtapa({ usuarioId, desafio, etapa, resposta, tempoSegund
     concluido: progresso.concluido,
     tentativas: progresso.tentativas,
     xpGanho: progresso.xpGanho,
-    xpConcedidoAgora: dados.xpGanho ?? 0,
+    xpConcedidoAgora,
     xpBase,
     bonusVelocidade,
     bonusPrimeiraTentativa,
-    acertouDePrimeira: concluiAgora ? semErros : false,
+    bonusDificuldade,
+    multiplicadorXp: regrasDaDificuldade(desafio.dificuldade).multiplicadorXp,
+    acertouDePrimeira: concluiuAgora ? semErros : false,
     tempoSegundos: progresso.tempoSegundos,
     itemGanho,
-    jaConcluidoAntes: correta && ultimaEtapa && jaConcluido,
+    jaConcluidoAntes: correta && ultimaEtapa && (jaConcluido || perdeuDisputa),
     recompensaJaRecebida,
     feedbackIA,
     moedasGanhas,

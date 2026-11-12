@@ -281,11 +281,18 @@ function BatalhaDragao() {
     if (s.estado !== "charging") return undefined;
     let quadro = 0;
     let esgotado = false;
+    let textoAnterior = "";
     const passo = () => {
       const restante = Math.max(0, s.inicioCarga + s.prazoMs - performance.now());
       const fracao = 1 - restante / s.prazoMs;
-      if (barraCastRef.current) barraCastRef.current.style.width = `${fracao * 100}%`;
-      if (segundosRef.current) segundosRef.current.textContent = `${Math.ceil(restante / 1000)}s`;
+      // transform não recalcula layout (width recalculava a cada quadro)
+      if (barraCastRef.current) barraCastRef.current.style.transform = `scaleX(${fracao})`;
+      // o texto só muda uma vez por segundo — não mexe no DOM à toa
+      const texto = `${Math.ceil(restante / 1000)}s`;
+      if (segundosRef.current && texto !== textoAnterior) {
+        segundosRef.current.textContent = texto;
+        textoAnterior = texto;
+      }
       if (restante <= 0 && !esgotado) {
         esgotado = true;
         despachar({ tipo: "TEMPO_ESGOTADO" });

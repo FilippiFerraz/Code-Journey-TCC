@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import BotaoPixel from "../../components/BotaoPixel";
 import { BarraAvancoFala, BotaoPularFalas } from "../../components/ControlesFalas";
 import { useAvancoAutomatico } from "../../hooks/useAvancoAutomatico";
+import AvisoModoGuerreiro from "../../components/AvisoModoGuerreiro";
+import { regrasDaDificuldade } from "../../data/dificuldades";
 import "./DesafioIntro.css";
 import slime from "../../assets/images/Slime.png";
 import goblinJS from "../../assets/images/GoblinJS.png";
@@ -148,6 +150,16 @@ function DesafioIntro() {
   const [indice, setIndice] = useState(0);
   const [mostrarEnunciado, setMostrarEnunciado] = useState(false);
 
+  // Enquanto o jogador lê as falas, já baixa o código da batalha e as imagens
+  // da cena (fundo e inimigo) — "Iniciar Desafio" abre a luta pronta, sem o
+  // fundo aparecendo aos poucos. import() é o mesmo módulo da tela lazy
+  // (telas.js), então não baixa nada duas vezes.
+  useEffect(() => {
+    import("../ResolverDesafio/ResolverDesafio")
+      .then((tela) => tela.precarregarCena(mundoId, desafioId))
+      .catch(() => {});
+  }, [mundoId, desafioId]);
+
   function handleCliqueTela() {
     if (mostrarEnunciado) return;
 
@@ -241,7 +253,11 @@ function DesafioIntro() {
             <span className="intro-enunciado-tag">DESAFIO {desafioId}</span>
             <h2 className="intro-enunciado-titulo">{intro.titulo}</h2>
             <p className="intro-enunciado-texto">{intro.texto}</p>
-            <p className="intro-enunciado-dica"><i className="hn hn-lightbulb-solid icone-dica" aria-hidden="true" /> Dica: {renderDica(intro.dica)}</p>
+            {regrasDaDificuldade(dificuldade).dicas ? (
+              <p className="intro-enunciado-dica"><i className="hn hn-lightbulb-solid icone-dica" aria-hidden="true" /> Dica: {renderDica(intro.dica)}</p>
+            ) : (
+              <AvisoModoGuerreiro className="intro-enunciado-dica" />
+            )}
 
             <BotaoPixel
               className="intro-botao-iniciar"

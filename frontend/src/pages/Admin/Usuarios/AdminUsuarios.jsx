@@ -268,6 +268,10 @@ function AdminUsuarios() {
                     const souEu = usuario.id === meuId;
                     const processando = processandoId === usuario.id;
                     const ehAdmin = usuario.role === "administrador";
+                    // Conta dona do sistema: nenhum outro admin pode alterá-la
+                    // (o backend também bloqueia — ver admin.service.js::protegerDono)
+                    const donoProtegido = usuario.dono && !souEu;
+                    const motivoDono = donoProtegido ? "Conta dona do sistema: ninguém pode alterá-la" : undefined;
 
                     const expandido = expandidoId === usuario.id;
 
@@ -282,9 +286,11 @@ function AdminUsuarios() {
                           <td className="admin-usuarios-email">{usuario.email || "—"}</td>
                           <td>
                             <span
-                              className={`admin-usuarios-selo ${ehAdmin ? "admin-usuarios-selo--admin" : ""}`}
+                              className={`admin-usuarios-selo ${
+                                usuario.dono ? "admin-usuarios-selo--dono" : ehAdmin ? "admin-usuarios-selo--admin" : ""
+                              }`}
                             >
-                              {ehAdmin ? "Admin" : "Jogador"}
+                              {usuario.dono ? "Dono" : ehAdmin ? "Admin" : "Jogador"}
                             </span>
                           </td>
                           <td>
@@ -318,21 +324,27 @@ function AdminUsuarios() {
                         {expandido && (
                         <tr className="admin-usuarios-linha-acoes" id={`acoes-usuario-${usuario.id}`}>
                           <td colSpan={7}>
+                            {donoProtegido && (
+                              <p className="admin-usuarios-aviso-dono">
+                                Esta é a conta dona do sistema: nenhum outro administrador pode alterar o papel,
+                                desativar ou mexer no progresso dela.
+                              </p>
+                            )}
                             <div className="admin-usuarios-acoes-lista">
                               <button
                                 type="button"
-                                className="admin-usuarios-acao"
-                                disabled={souEu || processando}
-                                title={souEu ? "Você não pode alterar seu próprio papel" : undefined}
+                                className={`admin-usuarios-acao ${ehAdmin ? "admin-usuarios-acao--perigo" : ""}`}
+                                disabled={souEu || donoProtegido || processando}
+                                title={souEu ? "Você não pode alterar seu próprio papel" : motivoDono}
                                 onClick={() => alternarRole(usuario)}
                               >
-                                {ehAdmin ? "Remover admin" : "Promover"}
+                                {ehAdmin ? "Remover administrador" : "Tornar administrador"}
                               </button>
                               <button
                                 type="button"
                                 className="admin-usuarios-acao admin-usuarios-acao--perigo"
-                                disabled={souEu || processando}
-                                title={souEu ? "Você não pode desativar sua própria conta" : undefined}
+                                disabled={souEu || donoProtegido || processando}
+                                title={souEu ? "Você não pode desativar sua própria conta" : motivoDono}
                                 onClick={() => alternarAtivo(usuario)}
                               >
                                 {usuario.ativo ? "Desativar" : "Reativar"}
@@ -340,7 +352,8 @@ function AdminUsuarios() {
                               <button
                                 type="button"
                                 className="admin-usuarios-acao admin-usuarios-acao--aviso"
-                                disabled={processando}
+                                disabled={donoProtegido || processando}
+                                title={motivoDono}
                                 onClick={() => resetarProgresso(usuario)}
                               >
                                 Reiniciar progresso
@@ -348,8 +361,8 @@ function AdminUsuarios() {
                               <button
                                 type="button"
                                 className="admin-usuarios-acao admin-usuarios-acao--sucesso"
-                                disabled={!usuario.ativo || processando}
-                                title={!usuario.ativo ? "Reative a conta antes de liberar o jogo" : undefined}
+                                disabled={!usuario.ativo || donoProtegido || processando}
+                                title={!usuario.ativo ? "Reative a conta antes de liberar o jogo" : motivoDono}
                                 onClick={() => liberarTudo(usuario)}
                               >
                                 Liberar tudo
