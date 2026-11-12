@@ -10,10 +10,11 @@ async function verificarAdmin(req, res, next) {
 
     const usuario = await prisma.usuario.findUnique({
       where: { id: usuarioId },
-      select: { id: true, nome: true, role: true },
+      select: { id: true, nome: true, role: true, dono: true },
     });
 
-    if (!usuario || usuario.role !== "administrador") {
+    // a conta dona (Usuario.dono) é sempre administradora
+    if (!usuario || (usuario.role !== "administrador" && !usuario.dono)) {
       return res.status(403).json({ erro: "Acesso restrito a administradores." });
     }
 

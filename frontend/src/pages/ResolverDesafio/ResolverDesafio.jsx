@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
-import api from "../../services/api";
+import api, { TEMPO_MAXIMO_CORRECAO_MS, mensagemFalhaCorrecao } from "../../services/api";
 import { usePersonagemAvatar, useAparenciaPropria } from "../../hooks/usePersonagemAvatar";
 import { APARENCIA_PADRAO } from "../../data/spritesPersonagem";
 import AvatarPersonagem from "../../components/AvatarPersonagem";
@@ -329,7 +329,9 @@ function ResolverDesafio() {
   // (acerto, vitória, derrota, correção da IA) — esse tempo pausado não deve
   // contar contra a pontuação. Usado pro bônus de velocidade no backend (ver
   // registrarVitoria) e mostrado ao vivo na cena (ver HUD abaixo).
-  const cronometroAtivo = resultado === null || resultado === "erro";
+  // (o comentário acima sempre disse que a correção da IA pausava, mas o
+  // `corrigindo` ficava de fora: o jogador pagava em pontos a demora da IA)
+  const cronometroAtivo = (resultado === null || resultado === "erro") && !corrigindo;
   const congelamento = useCongelarTempo(cronometroAtivo);
   const [segundosDecorridos, reiniciarCronometro] = useCronometro(
     cronometroAtivo && !congelamento.congelado
@@ -461,13 +463,13 @@ function ResolverDesafio() {
         numero: Number(desafioId),
         tempoSegundos: segundosDecorridos,
         respostaTexto,
-      });
+      }, { timeout: TEMPO_MAXIMO_CORRECAO_MS });
       dados = resposta.data;
     } catch (erro) {
       setCorrigindo(false);
       setFalhaCorrecaoIA(true);
       setFeedbackDissertativa(
-        erro.response?.data?.erro || "Não foi possível falar com o mago agora. Verifique sua conexão e tente de novo."
+        mensagemFalhaCorrecao(erro, "Não foi possível falar com o mago agora. Verifique sua conexão e tente de novo.")
       );
       setResultado("erro");
       return;

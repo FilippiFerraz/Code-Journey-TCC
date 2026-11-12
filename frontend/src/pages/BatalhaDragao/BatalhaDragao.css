@@ -175,16 +175,21 @@
   border: 1px solid #000000;
 }
 
+/* enche via transform (BatalhaDragao.jsx muda a escala a cada quadro):
+   mudar `width` a cada quadro recalculava o layout da página toda vez */
 .drg-cast-barra {
   display: block;
-  width: 0;
+  width: 100%;
   height: 100%;
   background: linear-gradient(90deg, #7b2fbf, #ff4fd8);
   box-shadow: 0 0 8px rgba(255, 79, 216, 0.8);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
 }
 
 .drg-cast:not(.drg-cast--ativo) .drg-cast-barra {
-  width: 0 !important;
+  transform: scaleX(0) !important;
 }
 
 .drg-cast-segundos {
@@ -205,10 +210,15 @@
   background: #000000;
 }
 
+/* O canvas tem o tamanho do buffer da cena vezes um fator inteiro (ver
+   ajustarTamanho em cenaDragao.js); o CSS amplia o resto mantendo a
+   proporção, e o fundo preenche as faixas que sobram. */
 .drg-canvas {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: contain;
+  background: #07030f;
 }
 
 /* ---------- Jogador ---------- */

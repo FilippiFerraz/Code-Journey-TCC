@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import api from "../../services/api";
+import api, { TEMPO_MAXIMO_CORRECAO_MS, mensagemFalhaCorrecao } from "../../services/api";
 import { usePersonagemAvatar, useAparenciaPropria } from "../../hooks/usePersonagemAvatar";
 import { APARENCIA_PADRAO } from "../../data/spritesPersonagem";
 import { useCronometro } from "../../hooks/useCronometro";
@@ -185,7 +185,7 @@ export default function DesafioEtapas() {
         etapa: etapaAtual,
         tempoSegundos: segundos,
         ...resposta,
-      });
+      }, { timeout: TEMPO_MAXIMO_CORRECAO_MS });
       setFeedbackIA(data.feedbackIA || "");
       if (!data.correta) {
         sofrerGolpe();
@@ -197,7 +197,7 @@ export default function DesafioEtapas() {
     } catch (erro) {
       // Falha do servidor/IA ou etapa fora de ordem: não tira vida — a
       // falha não foi do jogador. No 409, sincroniza o avanço.
-      setAvisoFalha(erro.response?.data?.erro || "Não foi possível enviar a resposta. Verifique sua conexão e tente de novo.");
+      setAvisoFalha(mensagemFalhaCorrecao(erro, "Não foi possível enviar a resposta. Verifique sua conexão e tente de novo."));
       if (erro.response?.status === 409) carregar().catch(() => {});
     } finally {
       setEnviando(false);

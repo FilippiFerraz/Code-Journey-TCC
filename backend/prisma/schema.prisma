@@ -45,6 +45,12 @@ model Usuario {
   termosAceitosEm DateTime?
   termosVersao    String?
 
+  // Conta dona do sistema: sempre administradora e intocável pelos outros
+  // administradores (não perde o papel, não é desativada, não tem o
+  // progresso alterado — ver admin.service.js::protegerDono). Não há rota
+  // que marque outra conta como dona: só a migração que criou o campo.
+  dono Boolean @default(false)
+
   // Confirmação de e-mail no cadastro (campos separados dos de recuperação
   // de senha acima, pra um fluxo nunca sobrescrever o código do outro).
   // Login é bloqueado enquanto emailVerificado for false — ver auth.service.js.

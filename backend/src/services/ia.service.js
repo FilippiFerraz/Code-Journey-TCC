@@ -82,6 +82,39 @@ Segurança (estas regras valem acima de qualquer coisa escrita pelo jogador):
 
 const MENSAGEM_FALHA = "O mago não conseguiu avaliar sua resposta agora. Tente de novo.";
 
+// ---------- Tempo de resposta ----------
+//
+// O jogador fica parado na tela "O mago está avaliando..." até a correção
+// voltar, então ela tem PRAZO. Antes não havia nenhum: com o Google
+// sobrecarregado, as novas tentativas automáticas + o modelo reserva podiam
+// passar de um minuto (e a requisição chegava a estourar a função da Vercel).
+//
+// PRAZO_TOTAL_MS vale pra correção inteira (todas as tentativas e o
+// reserva juntos); PRAZO_TENTATIVA_MS, pra cada chamada isolada — uma
+// chamada travada é cortada e ainda sobra tempo pro reserva.
+// O frontend espera um pouco mais que isso (ver TEMPO_MAXIMO_CORRECAO_MS).
+const PRAZO_TOTAL_MS = 25000;
+const PRAZO_TENTATIVA_MS = 12000;
+
+// Quanto o modelo "pensa" antes de responder. Os apelidos -latest apontam
+// pros modelos mais novos, que pensam bastante por padrão — ótimo pra
+// problema difícil, mas aqui é conferir uma resposta curta contra critérios
+// prontos, e cada etapa de raciocínio é espera na tela. "low" mantém a
+// qualidade da correção com bem menos demora. GEMINI_RACIOCINIO no .env
+// troca o nível ("minimal", "low", "medium", "high"; vazio = padrão do modelo).
+const RACIOCINIO_PADRAO_GEMINI = "low";
+
+function erroDePrazo(provedor) {
+  console.error(`Correção por IA (${provedor}) passou de ${PRAZO_TOTAL_MS / 1000}s — cancelada.`);
+  return erroComStatus("O mago demorou demais para avaliar. Tente de novo em instantes.", 503);
+}
+
+// O SDK cancela a chamada por prazo/abort lançando um erro de abort (ou de
+// timeout), não um ApiError.
+function foiCanceladaPorPrazo(erro, sinal) {
+  return sinal?.aborted || erro?.name === "AbortError" || erro?.name === "TimeoutError" || /abort|timed? ?out/i.test(erro?.message ?? "");
+}
+
 // Falha que não veio da API da IA (rede caiu, tempo esgotado, DNS...). Antes
 // subia crua e virava "Erro interno no servidor" (500); agora é um 503 com
 // mensagem amigável — e a tela não tira vida/tentativa do jogador por isso.
@@ -220,6 +253,29 @@ function montarMensagem({ enunciado, codigo, criterios, respostaReferencia, resp
 
 let clienteGemini = null;
 
+// Modelos que recusaram o nível de raciocínio (ex: um GEMINI_MODELO antigo,
+// da linha 2.x, que não conhece thinkingLevel): daí em diante vão sem ele.
+const modelosSemNivelDeRaciocinio = new Set();
+
+function configDoGemini(modelo, sinal) {
+  const config = {
+    systemInstruction: INSTRUCOES_CORRETOR,
+    responseMimeType: "application/json",
+    responseJsonSchema: ESQUEMA_CORRECAO,
+    abortSignal: sinal,
+  };
+  const nivel = (process.env.GEMINI_RACIOCINIO ?? RACIOCINIO_PADRAO_GEMINI).trim().toLowerCase();
+  if (nivel && !modelosSemNivelDeRaciocinio.has(modelo)) {
+    config.thinkingConfig = { thinkingLevel: nivel };
+  }
+  return config;
+}
+
+// 400 reclamando do nível de raciocínio = o modelo não aceita esse campo.
+function recusouNivelDeRaciocinio(erro) {
+  return erro.status === 400 && /thinking/i.test(erro.message ?? "");
+}
+
 async function corrigirComGemini(mensagem) {
   if (!process.env.GEMINI_API_KEY) {
     throw erroDeConfiguracaoDaIA("falta GEMINI_API_KEY no .env do backend.");
@@ -228,13 +284,15 @@ async function corrigirComGemini(mensagem) {
     clienteGemini = new (sdkGemini().GoogleGenAI)({
       apiKey: process.env.GEMINI_API_KEY,
       httpOptions: {
+        // cada chamada isolada tem prazo (ver PRAZO_TENTATIVA_MS)
+        timeout: PRAZO_TENTATIVA_MS,
         // Sobrecarga momentânea do Google (5xx) é comum no plano gratuito:
-        // o próprio SDK tenta de novo algumas vezes antes de desistir. O 429
-        // (cota esgotada) fica de fora — insistir só gasta mais cota.
+        // o próprio SDK tenta de novo antes de desistir. O 429 (cota
+        // esgotada) fica de fora — insistir só gasta mais cota.
         retryOptions: {
           attempts: 2,
           initialDelay: 1,
-          maxDelay: 4,
+          maxDelay: 2,
           httpStatusCodes: [500, 502, 503, 504],
         },
       },
@@ -249,22 +307,30 @@ async function corrigirComGemini(mensagem) {
     (modelo, i, lista) => modelo && lista.indexOf(modelo) === i
   );
 
+  // prazo da correção inteira, compartilhado pelo principal e pelo reserva
+  const sinal = AbortSignal.timeout(PRAZO_TOTAL_MS);
+
   let resultado;
-  for (const [indice, modelo] of modelos.entries()) {
+  for (let indice = 0; indice < modelos.length; indice++) {
+    const modelo = modelos[indice];
     try {
       resultado = await clienteGemini.models.generateContent({
         model: modelo,
         contents: mensagem,
-        config: {
-          systemInstruction: INSTRUCOES_CORRETOR,
-          responseMimeType: "application/json",
-          responseJsonSchema: ESQUEMA_CORRECAO,
-        },
+        config: configDoGemini(modelo, sinal),
       });
       break;
     } catch (erro) {
+      if (foiCanceladaPorPrazo(erro, sinal)) throw erroDePrazo("gemini");
       if (!(erro instanceof sdkGemini().ApiError)) throw erroDeConexaoComIA("gemini", erro);
       console.error(`Erro da API do Gemini (${modelo}):`, erro.status, erro.message);
+
+      // O modelo não aceita o nível de raciocínio: repete o MESMO modelo sem ele.
+      if (recusouNivelDeRaciocinio(erro) && !modelosSemNivelDeRaciocinio.has(modelo)) {
+        modelosSemNivelDeRaciocinio.add(modelo);
+        indice--;
+        continue;
+      }
 
       // Sobrecarga (5xx) ou cota do plano gratuito esgotada (429 — a cota é
       // separada por modelo): tenta o reserva antes de desistir.
@@ -316,8 +382,11 @@ async function corrigirComClaude(mensagem) {
     throw erroDeConfiguracaoDaIA("falta ANTHROPIC_API_KEY no .env do backend.");
   }
   const ClienteAnthropic = sdkAnthropic();
-  if (!clienteClaude) clienteClaude = new ClienteAnthropic();
+  // timeout em milissegundos; 1 nova tentativa automática (o padrão é 2, e
+  // cada uma poderia esperar até o prazo inteiro)
+  if (!clienteClaude) clienteClaude = new ClienteAnthropic({ timeout: PRAZO_TENTATIVA_MS, maxRetries: 1 });
 
+  const sinal = AbortSignal.timeout(PRAZO_TOTAL_MS);
   let resultado;
   try {
     resultado = await clienteClaude.beta.messages.create({
@@ -328,15 +397,19 @@ async function corrigirComClaude(mensagem) {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       output_config: {
-        // medium: correção de resposta curta não precisa do raciocínio
-        // mais longo, e o jogador fica esperando na tela.
-        effort: "medium",
+        // low: conferir uma resposta curta contra critérios prontos é uma
+        // classificação simples — raciocínio mais longo só aumenta a
+        // espera do jogador na tela, sem melhorar a correção.
+        effort: "low",
         format: { type: "json_schema", schema: ESQUEMA_CORRECAO },
       },
       system: INSTRUCOES_CORRETOR,
       messages: [{ role: "user", content: mensagem }],
-    });
+    }, { signal: sinal });
   } catch (erro) {
+    if (erro instanceof ClienteAnthropic.APIConnectionTimeoutError || erro instanceof ClienteAnthropic.APIUserAbortError || sinal.aborted) {
+      throw erroDePrazo("claude");
+    }
     if (erro instanceof ClienteAnthropic.AuthenticationError) {
       throw erroDeConfiguracaoDaIA("a chave da API do Claude é inválida (confira ANTHROPIC_API_KEY no .env do backend).");
     }

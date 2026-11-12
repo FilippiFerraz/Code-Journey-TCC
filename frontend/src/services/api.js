@@ -45,4 +45,21 @@ api.interceptors.response.use(
   }
 );
 
+// Prazo das respostas corrigidas pela IA (POST /api/progresso com texto).
+// Um pouco acima do prazo do próprio servidor (PRAZO_TOTAL_MS em
+// backend/src/services/ia.service.js, 25s), que normalmente responde
+// primeiro com uma mensagem clara. Sem prazo nenhum, uma conexão travada
+// deixava o "O mago está avaliando..." (e o relógio, pausado) pra sempre.
+export const TEMPO_MAXIMO_CORRECAO_MS = 32000;
+
+// Mensagem de falha de uma correção: a do servidor, a de prazo esgotado ou
+// a `padrao` (rede).
+export function mensagemFalhaCorrecao(erro, padrao) {
+  if (erro.response?.data?.erro) return erro.response.data.erro;
+  if (erro.code === "ECONNABORTED" || erro.code === "ETIMEDOUT") {
+    return "O mago demorou demais para responder. Tente de novo.";
+  }
+  return padrao;
+}
+
 export default api;

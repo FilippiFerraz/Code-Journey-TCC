@@ -146,6 +146,18 @@
   color: var(--cj-roxo-claro);
 }
 
+/* conta dona do sistema (Usuario.dono) */
+.admin-usuarios-selo--dono {
+  background: rgba(245, 196, 94, 0.18);
+  color: var(--cj-ouro, #f5c45e);
+}
+
+.admin-usuarios-aviso-dono {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--cj-ouro, #f5c45e);
+}
+
 .admin-usuarios-selo--ativo {
   background: rgba(44, 122, 61, 0.15);
   color: var(--verde);

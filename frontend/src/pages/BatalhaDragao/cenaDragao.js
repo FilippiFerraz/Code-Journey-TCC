@@ -82,11 +82,18 @@ export const hash = (a, b) => {
 
 // ---------- Primitivas em pixel ----------
 
+// Canvases de trabalho (buffer da cena, camadas, pontilhados): pequenos e
+// desenhados com MILHARES de fillRect de 1 px por quadro. `willReadFrequently`
+// os mantém na CPU, onde isso custa microssegundos; na GPU cada operação vira
+// um comando gravado que só é executado quando o buffer é copiado pra tela —
+// e lá, depois de alguns sopros/fúria, essa cópia chegava a 150 ms por
+// quadro (a batalha travava em ~5 fps). Só o canvas visível fica na GPU e
+// recebe UMA imagem pronta por quadro.
 export function novoCanvas(w, h) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
-  const g = c.getContext("2d");
+  const g = c.getContext("2d", { willReadFrequently: true });
   g.imageSmoothingEnabled = false;
   return [c, g];
 }
@@ -468,28 +475,40 @@ export function criarCenaDragao(canvas, { camadas = [] } = {}) {
   let impactoFeito = false;
   let poeira = null; // pixels do dragão se desfazendo na vitória
   const rastro = [];
-  let ampliado = null; // buffer já ampliado pelo fator inteiro (ver o fim de desenhar)
-  let gAmpliado = null;
-  let fatorAmpliado = 0;
+  let fator = 1; // ampliação inteira do buffer dentro do canvas (ver ajustarTamanho)
   const particulas = [];
 
+  // Saída "sharp bilinear" (como nos emuladores): o canvas tem EXATAMENTE o
+  // tamanho do buffer vezes um fator inteiro (pixels perfeitos, ampliados sem
+  // suavização) e o resto da ampliação até a caixa na tela fica com o CSS
+  // (object-fit: contain), que o navegador faz na GPU, sem custo pro quadro.
+  //
+  // Antes o canvas tinha o tamanho real da tela: a cada quadro ele era
+  // limpo inteiro, o buffer era ampliado num canvas intermediário e esse
+  // ainda era copiado com suavização — três cópias de tela cheia por quadro
+  // (a maior parte do tempo de desenho, e o que travava em PCs mais fracos).
   function ajustarTamanho() {
     const caixa = canvas.getBoundingClientRect();
     // densidade limitada a 2x: a arena tem 320 px de largura — em telas 3x o
     // canvas pintava até 2,4 milhões de pixels por quadro sem ganho visível
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = Math.max(1, Math.round(caixa.width * dpr));
-    canvas.height = Math.max(1, Math.round(caixa.height * dpr));
+    const largura = Math.max(1, caixa.width * dpr);
+    const altura = Math.max(1, caixa.height * dpr);
     // tela mais larga que 16:10: a arena cresce pros lados (até LARGURA_MAXIMA)
-    const ideal = Math.round((ALTURA * canvas.width) / canvas.height / 2) * 2;
+    const ideal = Math.round((ALTURA * largura) / altura / 2) * 2;
     const novo = Math.max(LARGURA, Math.min(LARGURA_MAXIMA, ideal));
     if (novo !== total) {
       total = novo;
       margem = (total - LARGURA) / 2;
       [buffer, b] = novoCanvas(total, ALTURA);
       arena = construirArena(total);
-      fatorAmpliado = 0;
     }
+    // maior fator inteiro que cabe na caixa (no máximo 4: 1920x800)
+    fator = Math.max(1, Math.min(4, Math.floor(Math.min(largura / total, altura / ALTURA))));
+    // só reatribui se mudou: atribuir width/height apaga e reinicia o canvas
+    if (canvas.width !== total * fator) canvas.width = total * fator;
+    if (canvas.height !== ALTURA * fator) canvas.height = ALTURA * fator;
+    ctx.imageSmoothingEnabled = false;
   }
 
   function particula(p) {
@@ -977,33 +996,18 @@ export function criarCenaDragao(canvas, { camadas = [] } = {}) {
       retPx(b, q.x, q.y, q.tam, q.tam, q.cor);
     }
 
-    // buffer -> tela ("sharp bilinear", como nos emuladores): amplia por um
-    // fator INTEIRO sem suavização (pixels perfeitos) e só o resto até o
-    // tamanho final é interpolado. Ampliar direto por 3,66x deixaria pixels de
-    // 3 e de 4 de largura misturados, e o dithering viraria listras. O tremor
-    // anda em pixels inteiros do buffer.
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = P.noite;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const exata = Math.min(canvas.width / total, canvas.height / ALTURA);
-    const k = Math.max(1, Math.floor(exata));
-    const largura = Math.round(total * exata);
-    const altura = Math.round(ALTURA * exata);
-    const tx = Math.round((canvas.width - largura) / 2 + r((Math.random() - 0.5) * tremor) * exata);
-    const ty = Math.round((canvas.height - altura) / 2 + r((Math.random() - 0.5) * tremor) * exata);
-    if (exata - k < 0.02) {
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(buffer, tx, ty, total * k, ALTURA * k);
-    } else {
-      if (k !== fatorAmpliado) {
-        [ampliado, gAmpliado] = novoCanvas(total * k, ALTURA * k);
-        fatorAmpliado = k;
-      }
-      gAmpliado.drawImage(buffer, 0, 0, total * k, ALTURA * k);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "low";
-      ctx.drawImage(ampliado, tx, ty, largura, altura);
+    // buffer -> canvas: uma única cópia, ampliada pelo fator INTEIRO sem
+    // suavização (ampliar direto por 3,66x deixaria pixels de 3 e de 4 de
+    // largura misturados, e o dithering viraria listras); o resto até o
+    // tamanho da tela é do CSS (ver ajustarTamanho). O tremor anda em pixels
+    // inteiros do buffer — só aí sobra borda pra pintar de escuro.
+    const tx = r((Math.random() - 0.5) * tremor) * fator;
+    const ty = r((Math.random() - 0.5) * tremor) * fator;
+    if (tx || ty) {
+      ctx.fillStyle = P.noite;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
+    ctx.drawImage(buffer, tx, ty, total * fator, ALTURA * fator);
     tremor = tremor > 0.3 ? tremor * 0.86 : 0;
   }
 

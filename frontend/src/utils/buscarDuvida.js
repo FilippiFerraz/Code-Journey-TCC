@@ -12,7 +12,7 @@ const PALAVRAS_VAZIAS = new Set([
   "como", "o", "a", "os", "as", "de", "que", "eu", "faco", "fazer", "para", "pra", "um", "uma",
   "e", "é", "no", "na", "nos", "nas", "do", "da", "dos", "das", "em", "qual", "quais", "quero",
   "se", "ao", "com", "por", "me", "meu", "minha", "isso", "esse", "essa", "usar", "uso",
-  "serve", "funciona", "javascript", "js",
+  "funciona", "oque", "oq", "q", "sao", "ser", "significa", "quer", "dizer", "sobre",
 ]);
 
 // Pontuação mínima para uma entrada contar como resposta (1 palavra-chave).
@@ -54,8 +54,18 @@ function casou(palavraChave, normalizado) {
   return normalizado.palavras.has(chave);
 }
 
+// Entrada com somenteEstesTermos (perguntas gerais, como "o que é javascript"):
+// só vale se TODAS as palavras da pergunta forem dela. Sem isso, "como usar
+// promises em javascript" receberia a resposta "o que é JavaScript" em vez de
+// ir para os links externos.
+function perguntaSoSobreEntrada(entrada, normalizado) {
+  const termos = new Set(entrada.palavrasChave.flatMap((chave) => semAcentos(chave).split(" ")));
+  return [...normalizado.palavras].every((palavra) => termos.has(palavra));
+}
+
 // Quantas palavras-chave da entrada aparecem no texto.
 export function pontuarEntrada(entrada, normalizado) {
+  if (entrada.somenteEstesTermos && !perguntaSoSobreEntrada(entrada, normalizado)) return 0;
   return entrada.palavrasChave.reduce((total, chave) => total + (casou(chave, normalizado) ? 1 : 0), 0);
 }
 
